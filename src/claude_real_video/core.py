@@ -1119,6 +1119,24 @@ def process(src: str, out_dir: str, *, scene: float = 0.30, fps_floor: float = 1
         note = "(skipped: --no-transcribe)"
     elif (transcript := existing_subtitles(src, video, out_dir)):
         note = f"{transcript} (from the video's own subtitles)"
+        if transcription_backend == "local":
+            try:
+                from .local_models import align_existing_subtitles, load_config
+                config = load_config(
+                    api_key=local_api_key, base_url=local_base_url,
+                    asr_model=local_asr_model, aligner_model=local_aligner_model,
+                )
+                local_result = align_existing_subtitles(video, out_dir, lang, config)
+                transcript = local_result.transcript_path
+                note = (
+                    f"{transcript} (source subtitles aligned by local model "
+                    f"{config.aligner_model}; {local_result.segment_count} segments; "
+                    f"SRT: {local_result.srt_path})"
+                )
+            except Exception as exc:
+                if local_model_strict:
+                    raise RuntimeError(f"Local subtitle alignment failed: {exc}") from exc
+                print(f"warning: local subtitle alignment failed; preserving source subtitles: {exc}")
     elif not _has_audio(video):
         # Check for audio *before* blaming a missing whisper install — a silent
         # video would otherwise tell the user to go install whisper for nothing.

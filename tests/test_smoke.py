@@ -129,6 +129,32 @@ def test_local_transcript_outputs_have_word_timestamps(tmp_path):
     assert (tmp_path / "transcript.chunks.txt").read_text(encoding="utf-8") == "第一句话 第二句话\n"
 
 
+def test_existing_subtitle_alignment_preserves_standard_segments(tmp_path, monkeypatch):
+    import json
+    from claude_real_video import local_models
+    from claude_real_video.local_models import LocalModelConfig, align_existing_subtitles
+
+    (tmp_path / "transcript.txt").write_text("第一句话\n第二句话\n", encoding="utf-8")
+    (tmp_path / "transcript.json").write_text(json.dumps({"segments": [
+        {"start": 1.0, "end": 2.0, "text": "第一句话"},
+        {"start": 3.0, "end": 4.0, "text": "第二句话"},
+    ]}, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(local_models, "_load_forced_aligner", lambda _model: object())
+    monkeypatch.setattr(local_models, "_extract_asr_audio", lambda _video, output: output.touch())
+    monkeypatch.setattr(local_models, "_slice_audio", lambda _audio, output, _start, _end: output.touch())
+    monkeypatch.setattr(
+        local_models, "_aligned_words",
+        lambda _aligner, _audio, text, _lang, offset: [{"text": text, "start": offset, "end": offset + 0.5}],
+    )
+
+    align_existing_subtitles("video.mp4", str(tmp_path), "zh", LocalModelConfig(api_key="test"))
+    data = json.loads((tmp_path / "transcript.json").read_text(encoding="utf-8"))
+    assert [segment["text"] for segment in data["segments"]] == ["第一句话", "第二句话"]
+    assert data["segmentation"] == "subtitle-forced-aligner"
+    assert data["words"][1]["start"] == 3.0
+    assert (tmp_path / "transcript.srt").is_file()
+
+
 def test_fixed_interval_fallback_is_bounded():
     from claude_real_video.local_models import _fixed_intervals
 

@@ -114,8 +114,11 @@ def watch_video(
 
     local_analysis_path = out_dir / "local-analysis.txt"
     manifest_text = manifest.read_text(encoding="utf-8", errors="replace") if manifest.exists() else ""
-    has_local_transcript = "(transcribed by local model " in manifest_text
-    needs_processing = not manifest.exists() or (local_model and transcribe and not has_local_transcript)
+    has_local_word_alignment = (
+        "(transcribed by local model " in manifest_text
+        or "(source subtitles aligned by local model " in manifest_text
+    )
+    needs_processing = not manifest.exists() or (local_model and transcribe and not has_local_word_alignment)
 
     if not needs_processing:
         result_note = "cached analysis (already processed earlier)"

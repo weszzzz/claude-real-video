@@ -528,6 +528,44 @@ def transcribe_video(
     )
 
 
+def align_existing_subtitles(
+    video: str, out_dir: str, lang: str | None, config: LocalModelConfig
+) -> LocalTranscriptResult:
+    """Add word timestamps to CRV's already-preferred embedded or sidecar subtitles."""
+    transcript_json = Path(out_dir) / "transcript.json"
+    try:
+        data = json.loads(transcript_json.read_text(encoding="utf-8"))
+        segments = list(data.get("segments") or [])
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("Existing subtitles have no readable transcript.json segments") from exc
+    if not segments:
+        raise RuntimeError("Existing subtitles have no timestamped segments to align")
+
+    aligner = _load_forced_aligner(config.aligner_model)
+    with tempfile.TemporaryDirectory(prefix="crv-subtitle-align-") as temp_dir:
+        temp_path = Path(temp_dir)
+        audio = temp_path / "audio.wav"
+        _extract_asr_audio(video, audio)
+        all_words = []
+        aligned_segments = []
+        for index, segment in enumerate(segments):
+            text = str(segment.get("text") or "").strip()
+            start = float(segment.get("start", 0))
+            end = float(segment.get("end", start))
+            if not text or end < start:
+                aligned_segments.append(segment)
+                continue
+            chunk = temp_path / f"{index:04d}.wav"
+            _slice_audio(audio, chunk, start, end)
+            words = _aligned_words(aligner, chunk, text, lang, start)
+            aligned = dict(segment, words=words)
+            aligned_segments.append(aligned)
+            all_words.extend(words)
+    return _write_transcript_outputs(
+        out_dir, aligned_segments, "subtitle-forced-aligner", words=all_words
+    )
+
+
 def _media_duration(path: Path) -> float:
     result = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration",
