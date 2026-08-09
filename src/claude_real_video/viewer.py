@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import glob
 import html
+import json
 import os
 
 
@@ -25,12 +26,24 @@ def write_viewer(out_dir: str, video_path: str | None) -> str:
         except Exception:
             ts, ts_label = {}, {}
     transcript = ""
+    words: list[dict] = []
     tpath = os.path.join(out_dir, "transcript.txt")
     if os.path.exists(tpath):
         # explicit utf-8: the transcript/HTML carry CJK and would crash on
         # Windows' default cp1252 codec
         with open(tpath, encoding="utf-8") as f:
             transcript = f.read().strip()
+    tjson = os.path.join(out_dir, "transcript.json")
+    if os.path.exists(tjson):
+        try:
+            words = [
+                {"text": str(word["text"]), "start": float(word["start"]), "end": float(word["end"])}
+                for word in json.load(open(tjson, encoding="utf-8")).get("words", [])
+                if word.get("text") is not None and word.get("start") is not None and word.get("end") is not None
+            ]
+        except (OSError, ValueError, TypeError):
+            words = []
+    words_json = json.dumps(words, ensure_ascii=False).replace("</", "<\\/")
 
     video_tag = ""
     if video_path and os.path.exists(video_path):
@@ -65,6 +78,9 @@ def write_viewer(out_dir: str, video_path: str | None) -> str:
   .grid img {{ width:100%; display:block }}
   .grid span {{ position:absolute; left:0; bottom:0; right:0; font-size:10px; color:#c9bda3; background:rgba(13,11,7,.75); padding:2px 6px }}
   .tr {{ font-size:13px; line-height:1.7; color:#c9bda3; white-space:pre-wrap; border:1px solid #2a2418; border-radius:12px; padding:16px; background:#14110b; max-height:80vh; overflow:auto }}
+  .words {{ display:flex; flex-wrap:wrap; gap:5px; border:1px solid #2a2418; border-radius:12px; padding:12px; background:#14110b; max-height:30vh; overflow:auto }}
+  .word {{ appearance:none; border:1px solid #3a3323; border-radius:4px; background:#1d180f; color:#c9bda3; cursor:pointer; font:inherit; font-size:12px; padding:3px 5px }}
+  .word:hover, .word.on {{ color:#14110b; background:#e8b64c; border-color:#e8b64c }}
   #lb {{ position:fixed; inset:0; display:none; background:rgba(13,11,7,.93); z-index:50;
         align-items:center; justify-content:center; flex-direction:column; gap:10px }}
   #lb.open {{ display:flex }}
@@ -88,6 +104,8 @@ def write_viewer(out_dir: str, video_path: str | None) -> str:
   <div>
     <h2 data-i="tr">TRANSCRIPT</h2>
     <div class="tr">{html.escape(transcript) or "(no transcript)"}</div>
+    <h2 data-i="wt" id="word-heading" style="display:none">WORD TIMESTAMPS</h2>
+    <div class="words" id="words" style="display:none"></div>
   </div>
 </main>
 <div id="lb">
@@ -100,6 +118,46 @@ def write_viewer(out_dir: str, video_path: str | None) -> str:
   <div class="nav next" onclick="lbStep(1)">&#8250;</div>
 </div>
 <script>
+(function () {{
+  var WORDS = {words_json};
+  var wordsBox = document.getElementById("words"), wordHeading = document.getElementById("word-heading");
+  var vid = document.querySelector("video"), wordNodes = [], activeWord = -1;
+  if (WORDS.length) {{
+    wordsBox.style.display = "flex";
+    wordHeading.style.display = "block";
+    WORDS.forEach(function (word, i) {{
+      var button = document.createElement("button");
+      button.className = "word";
+      button.type = "button";
+      button.textContent = word.text;
+      button.title = word.start.toFixed(3) + "s";
+      button.addEventListener("click", function () {{
+        if (!vid) return;
+        vid.currentTime = word.start;
+        vid.play();
+      }});
+      wordsBox.appendChild(button);
+      wordNodes.push(button);
+    }});
+  }}
+  function syncWords() {{
+    if (!vid || !WORDS.length) return;
+    var time = vid.currentTime, lo = 0, hi = WORDS.length - 1, found = -1;
+    while (lo <= hi) {{
+      var mid = (lo + hi) >> 1;
+      if (WORDS[mid].start <= time) {{ found = mid; lo = mid + 1; }} else hi = mid - 1;
+    }}
+    if (found >= 0 && time > WORDS[found].end) found = -1;
+    if (found === activeWord) return;
+    if (activeWord >= 0) wordNodes[activeWord].classList.remove("on");
+    activeWord = found;
+    if (activeWord >= 0) {{
+      wordNodes[activeWord].classList.add("on");
+      wordNodes[activeWord].scrollIntoView({{block:"nearest", inline:"nearest"}});
+    }}
+  }}
+  if (vid) vid.addEventListener("timeupdate", syncWords);
+}})();
 (function () {{
   var links = Array.prototype.slice.call(document.querySelectorAll(".grid a"));
   var idx = -1, lb = document.getElementById("lb"),
@@ -132,9 +190,9 @@ def write_viewer(out_dir: str, video_path: str | None) -> str:
 }})();
 (function () {{
   var D = {{
-    zh_tw: {{ local:"全程本機執行", kf:"關鍵幀——模型看到的畫面", tr:"逐字稿", none:"（沒有逐字稿）" }},
-    zh_cn: {{ local:"全程本机运行", kf:"关键帧——模型看到的画面", tr:"逐字稿", none:"（没有逐字稿）" }},
-    en:    {{ local:"runs 100% locally", kf:"KEYFRAMES — what the model will see", tr:"TRANSCRIPT", none:"(no transcript)" }}
+    zh_tw: {{ local:"全程本機執行", kf:"關鍵幀——模型看到的畫面", tr:"逐字稿", wt:"逐詞時間戳", none:"（沒有逐字稿）" }},
+    zh_cn: {{ local:"全程本机运行", kf:"关键帧——模型看到的画面", tr:"逐字稿", wt:"逐词时间戳", none:"（没有逐字稿）" }},
+    en:    {{ local:"runs 100% locally", kf:"KEYFRAMES — what the model will see", tr:"TRANSCRIPT", wt:"WORD TIMESTAMPS", none:"(no transcript)" }}
   }};
   function set(l) {{
     localStorage.setItem("crv_lang", l);

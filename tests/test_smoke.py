@@ -115,18 +115,21 @@ def test_local_transcript_outputs_have_word_timestamps(tmp_path):
             {"start": 5.4, "end": 9.1, "text": "第二句话"},
         ],
         "qwen3-forced-aligner",
-        raw_transcript_parts=["第一句话 第二句话"],
+        raw_chunks=[{"start": 1.2, "end": 9.1, "text": "第一句话 第二句话"}],
         words=[{"start": 1.2, "end": 2.0, "text": "第"}],
+        word_alignment={"engine": "test-aligner", "source": "local-asr", "status": "complete"},
     )
     data = json.loads((tmp_path / "transcript.json").read_text(encoding="utf-8"))
     srt = (tmp_path / "transcript.srt").read_text(encoding="utf-8")
     assert result.segment_count == 2
     assert data["segmentation"] == "qwen3-forced-aligner"
     assert data["words"][0]["text"] == "第"
+    assert data["word_alignment"]["source"] == "local-asr"
     assert data["segments"][1]["start"] == 5.4
     assert "00:00:01,200 --> 00:00:04,800" in srt
     assert (tmp_path / "transcript.txt").read_text(encoding="utf-8") == "第一句话\n第二句话\n"
     assert (tmp_path / "transcript.chunks.txt").read_text(encoding="utf-8") == "第一句话 第二句话\n"
+    assert json.loads((tmp_path / "transcript.chunks.json").read_text(encoding="utf-8"))["chunks"][0]["start"] == 1.2
 
 
 def test_existing_subtitle_alignment_preserves_standard_segments(tmp_path, monkeypatch):
@@ -151,8 +154,37 @@ def test_existing_subtitle_alignment_preserves_standard_segments(tmp_path, monke
     data = json.loads((tmp_path / "transcript.json").read_text(encoding="utf-8"))
     assert [segment["text"] for segment in data["segments"]] == ["第一句话", "第二句话"]
     assert data["segmentation"] == "subtitle-forced-aligner"
+    assert data["word_alignment"]["source"] == "source-subtitles"
     assert data["words"][1]["start"] == 3.0
     assert (tmp_path / "transcript.srt").is_file()
+
+
+def test_viewer_renders_word_timestamps_when_available(tmp_path):
+    import json
+    from claude_real_video.viewer import write_viewer
+
+    (tmp_path / "frames").mkdir()
+    (tmp_path / "transcript.txt").write_text("hello world\n", encoding="utf-8")
+    (tmp_path / "transcript.json").write_text(json.dumps({"words": [
+        {"text": "hello", "start": 0.1, "end": 0.5},
+        {"text": "world", "start": 0.6, "end": 1.0},
+    ]}), encoding="utf-8")
+
+    page = open(write_viewer(str(tmp_path), None), encoding="utf-8").read()
+    assert 'var WORDS = [{"text": "hello", "start": 0.1, "end": 0.5}' in page
+    assert 'id="words"' in page
+    assert "WORD TIMESTAMPS" in page
+
+
+def test_viewer_keeps_plain_text_fallback_without_word_timestamps(tmp_path):
+    from claude_real_video.viewer import write_viewer
+
+    (tmp_path / "frames").mkdir()
+    (tmp_path / "transcript.txt").write_text("upstream-compatible transcript\n", encoding="utf-8")
+
+    page = open(write_viewer(str(tmp_path), None), encoding="utf-8").read()
+    assert "upstream-compatible transcript" in page
+    assert "var WORDS = [];" in page
 
 
 def test_fixed_interval_fallback_is_bounded():

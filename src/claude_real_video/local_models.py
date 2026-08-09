@@ -340,8 +340,9 @@ def _write_transcript_outputs(
     segments: list[dict],
     segmentation: str,
     *,
-    raw_transcript_parts: list[str] | None = None,
+    raw_chunks: list[dict] | None = None,
     words: list[dict] | None = None,
+    word_alignment: dict | None = None,
 ) -> LocalTranscriptResult:
     out = Path(out_dir)
     transcript_path = out / "transcript.txt"
@@ -351,15 +352,19 @@ def _write_transcript_outputs(
         "\n".join(s["text"] for s in segments) + "\n",
         encoding="utf-8",
     )
-    if raw_transcript_parts:
+    if raw_chunks:
         (out / "transcript.chunks.txt").write_text(
-            "\n".join(raw_transcript_parts) + "\n", encoding="utf-8"
+            "\n".join(str(chunk["text"]) for chunk in raw_chunks) + "\n", encoding="utf-8"
         )
+        (out / "transcript.chunks.json").write_text(
+            json.dumps({"chunks": raw_chunks}, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    payload = {"segmentation": segmentation, "segments": segments, "words": words or []}
+    if word_alignment:
+        payload["word_alignment"] = word_alignment
     json_path.write_text(
-        json.dumps(
-            {"segmentation": segmentation, "segments": segments, "words": words or []},
-            ensure_ascii=False, indent=2,
-        ) + "\n",
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     srt_lines = []
@@ -498,7 +503,7 @@ def transcribe_video(
             raise RuntimeError("Silero VAD detected no speech")
         segments = []
         all_words = []
-        transcript_parts = []
+        chunks = []
         previous_text = ""
         for index, (start, end) in enumerate(intervals):
             chunk = temp_path / f"{index:04d}.wav"
@@ -519,12 +524,21 @@ def transcribe_video(
             words = _aligned_words(aligner, chunk, text, lang, start)
             all_words.extend(words)
             segments.extend(_words_to_cues(text, words))
-            transcript_parts.append(text)
+            chunks.append({"start": round(start, 3), "end": round(end, 3), "text": text})
             previous_text = text
     if not segments:
         raise RuntimeError("Local ASR returned no speech")
     return _write_transcript_outputs(
-        out_dir, segments, segmentation, raw_transcript_parts=transcript_parts, words=all_words
+        out_dir,
+        segments,
+        segmentation,
+        raw_chunks=chunks,
+        words=all_words,
+        word_alignment={
+            "engine": config.aligner_model,
+            "source": "local-asr",
+            "status": "complete",
+        },
     )
 
 
@@ -562,7 +576,15 @@ def align_existing_subtitles(
             aligned_segments.append(aligned)
             all_words.extend(words)
     return _write_transcript_outputs(
-        out_dir, aligned_segments, "subtitle-forced-aligner", words=all_words
+        out_dir,
+        aligned_segments,
+        "subtitle-forced-aligner",
+        words=all_words,
+        word_alignment={
+            "engine": config.aligner_model,
+            "source": "source-subtitles",
+            "status": "complete",
+        },
     )
 
 
