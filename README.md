@@ -196,6 +196,9 @@ crv lecture.mp4 -o out --lang en
 # Frames only, no transcription
 crv clip.mp4 --no-transcribe
 
+# One-command local ASR + local visual understanding (oMLX/OpenAI-compatible API)
+crv clip.mp4 --local-model --why "explain the video's argument"
+
 # A login-gated video (your own / authorised use): pass a Netscape cookie file
 crv "https://..." --cookies cookies.txt
 ```
@@ -227,6 +230,20 @@ crv "https://..." --cookies cookies.txt
 | `--kb` | – | also save the analysis as a dated markdown note into this folder (your Obsidian vault, notes dir, ...) — so it joins your knowledge base instead of dying in `crv-out` |
 | `--cookies` | – | Netscape cookie file for login-gated sources |
 | `--cookies-from-browser` | – | read login cookies straight from your own browser — `chrome`, `safari`, `firefox` or `edge` (your own account only) |
+| `--local-model` | off | run local Qwen ASR plus Qwen Forced Aligner word timestamps, analyze contact sheets, fuse speech + visual evidence, and write the result into `local-analysis.txt` + `MANIFEST.txt` |
+| `--local-model-strict` | off | fail if local ASR or vision is unavailable; without it CRV preserves usable frame/native-transcript output |
+| `--local-base-url` | `http://127.0.0.1:8000/v1` | local OpenAI-compatible endpoint; can also be set with `CRV_LOCAL_BASE_URL` |
+| `--local-asr-model` | `Qwen3-ASR-1.7B-MLX-8bit` | local `/audio/transcriptions` model ID |
+| `--local-aligner-model` | `mlx-community/Qwen3-ForcedAligner-0.6B-4bit` | in-process MLX model used for character/word timestamps |
+| `--local-vision-model` | `Qwen3.6-35B-A3B-4bit` | local `/chat/completions` vision model ID |
+
+Install the `[align]` extra for Qwen word-level timestamp alignment and `[vad]`
+for Silero speech-led audio chunking. The models download once and then run
+entirely on the Mac:
+
+```bash
+pip install "claude-real-video[align,vad,mcp]"
+```
 
 ---
 
@@ -258,11 +275,13 @@ Claude Desktop — add to `claude_desktop_config.json`:
 { "mcpServers": { "crv": { "command": "crv-mcp" } } }
 ```
 
-Tools: `watch_video(source, max_frames, language, transcribe)` returns the
+Tools: `watch_video(source, max_frames, language, transcribe, local_model,
+local_model_strict, why)` returns the
 timestamped transcript plus the first batch of keyframes as images;
 `get_frames(source, start_index, count)` pages through the rest. Analyses are
 cached under `~/.cache/crv-mcp`, so follow-up questions about the same video
-are instant.
+reuse extraction and transcription. With `local_model=true`, visual synthesis
+is refreshed for the current `why` instead of returning a stale answer.
 
 mcp-name: io.github.HUANGCHIHHUNGLeo/claude-real-video
 

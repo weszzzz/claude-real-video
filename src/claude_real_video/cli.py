@@ -100,6 +100,20 @@ def main() -> None:
     ap.add_argument("--keep-audio", action="store_true",
                     help="Also save the full original soundtrack (music + speech) as audio.m4a, "
                          "for models that can listen to audio (Gemini, GPT-4o, ...)")
+    ap.add_argument("--local-model", action="store_true",
+                    help="Run the complete local-model pipeline: local OpenAI-compatible "
+                         "ASR plus local vision analysis of contact sheets")
+    ap.add_argument("--local-model-strict", action="store_true",
+                    help="Fail the command if local ASR or vision fails instead of "
+                         "falling back to native transcription / frame-only output")
+    ap.add_argument("--local-base-url", default=None, metavar="URL",
+                    help="Local OpenAI-compatible API base (default: http://127.0.0.1:8000/v1)")
+    ap.add_argument("--local-asr-model", default=None, metavar="MODEL",
+                    help="Local audio transcription model ID")
+    ap.add_argument("--local-aligner-model", default=None, metavar="MODEL",
+                    help="Local Qwen forced-alignment model ID")
+    ap.add_argument("--local-vision-model", default=None, metavar="MODEL",
+                    help="Local vision model ID")
     args = ap.parse_args()
 
     try:
@@ -113,6 +127,9 @@ def main() -> None:
             whisper_model=args.whisper_model, dedup_threshold=args.dedup_threshold,
             dedup_window=args.dedup_window, keep_audio=args.keep_audio, report=args.report,
             why=args.why, overwrite=args.overwrite, speakers=args.speakers,
+            transcription_backend="local" if args.local_model else "whisper",
+            local_model_strict=args.local_model_strict, local_base_url=args.local_base_url,
+            local_asr_model=args.local_asr_model, local_aligner_model=args.local_aligner_model,
             export=args.export,
         )
     except Exception as e:  # noqa: BLE001 — surface a clean message to the user
@@ -137,10 +154,29 @@ def main() -> None:
         print(f"  transcript: {r.transcript_note}")
     if r.audio_path:
         print(f"  audio:      {r.audio_path}  (full soundtrack — music + speech)")
-    if args.grid:
+    sheets = []
+    if args.grid or args.local_model:
         from .core import make_grids
         sheets = make_grids(r.frames_dir, r.out_dir)
         print(f"  grids:      {len(sheets)} contact sheet(s) in {r.out_dir}/grids")
+    if args.local_model:
+        try:
+            from pathlib import Path
+            from .local_models import analyze_images, load_config
+            config = load_config(
+                base_url=args.local_base_url, asr_model=args.local_asr_model,
+                aligner_model=args.local_aligner_model,
+                vision_model=args.local_vision_model,
+            )
+            analysis = analyze_images(
+                [Path(path) for path in sheets], r.out_dir, args.why, config
+            )
+            print(f"  local model: {analysis}")
+        except Exception as exc:
+            if args.local_model_strict:
+                print(f"error: local vision failed: {exc}", file=sys.stderr)
+                sys.exit(1)
+            print(f"warning: local vision failed; frames remain available: {exc}", file=sys.stderr)
     if args.kb:
         from .core import save_to_kb
         dest = save_to_kb(args.kb, r.manifest_path, args.source)

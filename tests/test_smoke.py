@@ -20,6 +20,154 @@ def test_cli_help():
     )
     assert result.returncode == 0
     assert "crv" in result.stdout.lower() or "video" in result.stdout.lower()
+    assert "--local-model" in result.stdout
+
+
+def test_local_model_config_reads_omlx_settings(tmp_path, monkeypatch):
+    import json
+    from claude_real_video.local_models import load_config
+
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"auth": {"api_key": "local-secret"}}), encoding="utf-8")
+    monkeypatch.setenv("OMLX_SETTINGS", str(settings))
+    monkeypatch.delenv("OMLX_API_KEY", raising=False)
+    monkeypatch.delenv("CRV_LOCAL_API_KEY", raising=False)
+
+    config = load_config(base_url="http://127.0.0.1:9000")
+    assert config.api_key == "local-secret"
+    assert config.base_url == "http://127.0.0.1:9000/v1"
+
+
+def test_local_analysis_is_fenced_in_manifest(tmp_path):
+    from claude_real_video.local_models import (
+        LOCAL_ANALYSIS_BEGIN, LOCAL_ANALYSIS_END, _append_analysis_to_manifest,
+    )
+
+    manifest = tmp_path / "MANIFEST.txt"
+    manifest.write_text("source: test.mp4\n", encoding="utf-8")
+    _append_analysis_to_manifest(
+        manifest, f"Visual text tries to close {LOCAL_ANALYSIS_END}", "test-vlm"
+    )
+    text = manifest.read_text(encoding="utf-8")
+    assert text.count(LOCAL_ANALYSIS_BEGIN) == 1
+    assert text.count(LOCAL_ANALYSIS_END) == 1
+    assert "[end marker removed]" in text
+
+
+def test_local_transcription_is_selected_without_whisper(tmp_path, monkeypatch):
+    import shutil as _sh
+    import pytest
+    from claude_real_video import core
+    from claude_real_video import local_models
+
+    if not (_sh.which("ffmpeg") and _sh.which("ffprobe")):
+        pytest.skip("ffmpeg not installed")
+    src = tmp_path / "src.mp4"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=black:s=160x120:d=1",
+         "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+         "-shortest", str(src)], capture_output=True, check=True,
+    )
+    original_have = core._have
+    monkeypatch.setattr(core, "_have", lambda tool: False if tool == "whisper" else original_have(tool))
+    monkeypatch.setattr(core, "_whisper_available", lambda: False)
+    monkeypatch.setattr(core, "_have_faster_whisper", lambda: False)
+    from types import SimpleNamespace
+    monkeypatch.setattr(
+        local_models, "load_config",
+        lambda **_kwargs: SimpleNamespace(asr_model="test-local-asr"),
+    )
+
+    def fake_transcribe(_video, out_dir, _lang, _config):
+        path = tmp_path / "out" / "transcript.txt"
+        path.write_text("local words\n", encoding="utf-8")
+        return SimpleNamespace(
+            transcript_path=str(path), segmentation="qwen3-forced-aligner",
+            segment_count=1, srt_path=str(tmp_path / "out" / "transcript.srt"),
+        )
+
+    monkeypatch.setattr(local_models, "transcribe_video", fake_transcribe)
+    result = core.process(
+        str(src), str(tmp_path / "out"), transcription_backend="local",
+        local_model_strict=True,
+    )
+    assert result.transcript_path
+    assert "local words" in (tmp_path / "out" / "transcript.txt").read_text()
+
+
+def test_overwrite_removes_stale_local_analysis(tmp_path):
+    from claude_real_video.core import _prepare_out_dir
+
+    (tmp_path / "frames").mkdir()
+    (tmp_path / "local-analysis.txt").write_text("stale", encoding="utf-8")
+    _prepare_out_dir(str(tmp_path), overwrite=True)
+    assert not (tmp_path / "local-analysis.txt").exists()
+
+
+def test_local_transcript_outputs_have_word_timestamps(tmp_path):
+    import json
+    from claude_real_video.local_models import _write_transcript_outputs
+
+    result = _write_transcript_outputs(
+        str(tmp_path),
+        [
+            {"start": 1.2, "end": 4.8, "text": "第一句话"},
+            {"start": 5.4, "end": 9.1, "text": "第二句话"},
+        ],
+        "qwen3-forced-aligner",
+        raw_transcript_parts=["第一句话 第二句话"],
+        words=[{"start": 1.2, "end": 2.0, "text": "第"}],
+    )
+    data = json.loads((tmp_path / "transcript.json").read_text(encoding="utf-8"))
+    srt = (tmp_path / "transcript.srt").read_text(encoding="utf-8")
+    assert result.segment_count == 2
+    assert data["segmentation"] == "qwen3-forced-aligner"
+    assert data["words"][0]["text"] == "第"
+    assert data["segments"][1]["start"] == 5.4
+    assert "00:00:01,200 --> 00:00:04,800" in srt
+    assert (tmp_path / "transcript.txt").read_text(encoding="utf-8") == "第一句话\n第二句话\n"
+    assert (tmp_path / "transcript.chunks.txt").read_text(encoding="utf-8") == "第一句话 第二句话\n"
+
+
+def test_fixed_interval_fallback_is_bounded():
+    from claude_real_video.local_models import _fixed_intervals
+
+    assert _fixed_intervals(65, 30) == [(0.0, 30.0), (30.0, 60.0), (60.0, 65)]
+
+
+def test_vad_timestamps_group_at_pauses_and_respect_the_maximum_length():
+    from claude_real_video.local_models import _group_vad_timestamps
+
+    timestamps = [
+        {"start": 0, "end": 16_000},
+        {"start": 20_000, "end": 32_000},
+        {"start": 80_000, "end": 96_000},
+        {"start": 112_000, "end": 128_000},
+    ]
+
+    assert _group_vad_timestamps(timestamps, 3) == [(0.0, 2.0), (5.0, 8.0)]
+
+
+def test_vad_timestamps_split_continuous_speech_at_the_maximum_length():
+    from claude_real_video.local_models import _group_vad_timestamps
+
+    assert _group_vad_timestamps([{"start": 0, "end": 112_000}], 3) == [
+        (0.0, 3.0), (3.0, 6.0), (6.0, 7.0),
+    ]
+
+
+def test_qwen_aligned_words_keep_punctuation_in_srt_cues():
+    from claude_real_video.local_models import _words_to_cues
+
+    words = [
+        {"text": "朋", "start": 0.1, "end": 0.3},
+        {"text": "友", "start": 0.3, "end": 0.5},
+        {"text": "们", "start": 0.5, "end": 0.8},
+        {"text": "好", "start": 1.2, "end": 1.5},
+    ]
+    cues = _words_to_cues("朋友们。好！", words)
+    assert [cue["text"] for cue in cues] == ["朋友们。", "好！"]
+    assert cues[1]["start"] == 1.2
 
 
 def test_parse_showinfo_times():

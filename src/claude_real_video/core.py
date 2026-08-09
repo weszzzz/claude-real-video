@@ -1028,7 +1028,8 @@ def save_to_kb(kb_dir: str, manifest_path: str, src: str) -> str:
 
 
 _OWNED_DIRS = ("frames", "dropped", "grids")
-_OWNED_GLOBS = ("source.*", "audio.*", "transcript*", "MANIFEST.txt", "manifest.txt",
+_OWNED_GLOBS = ("source.*", "audio.*", "transcript*", "local-analysis*",
+                "MANIFEST.txt", "manifest.txt",
                 "viewer.html", "report.html", "frames.json", "grid*.jpg", "grid*.png")
 
 
@@ -1061,6 +1062,12 @@ def process(src: str, out_dir: str, *, scene: float = 0.30, fps_floor: float = 1
             keep_audio: bool = False, report: bool = False, why: str | None = None, whisper_model: str = "base", cookies_from_browser: str | None = None,
             ytdlp_args: list[str] | None = None,
             overwrite: bool = False, speakers: bool = False,
+            transcription_backend: str = "whisper",
+            local_model_strict: bool = False,
+            local_base_url: str | None = None,
+            local_api_key: str | None = None,
+            local_asr_model: str | None = None,
+            local_aligner_model: str | None = None,
             export: str | None = None) -> Result:
     if speakers:
         # fail fast — before any download/extraction work happens
@@ -1116,13 +1123,38 @@ def process(src: str, out_dir: str, *, scene: float = 0.30, fps_floor: float = 1
         # Check for audio *before* blaming a missing whisper install — a silent
         # video would otherwise tell the user to go install whisper for nothing.
         note = "(none — this video has no subtitles and no audio track)"
+    elif transcription_backend == "local":
+        try:
+            from .local_models import load_config, transcribe_video
+            config = load_config(
+                api_key=local_api_key, base_url=local_base_url, asr_model=local_asr_model,
+                aligner_model=local_aligner_model,
+            )
+            local_result = transcribe_video(video, out_dir, lang, config)
+            transcript = local_result.transcript_path
+            note = (
+                f"{transcript} (transcribed by local model {config.asr_model}; "
+                f"{local_result.segmentation}, {local_result.segment_count} segments; "
+                f"SRT: {local_result.srt_path})"
+            )
+        except Exception as exc:
+            if local_model_strict:
+                raise RuntimeError(f"Local ASR failed: {exc}") from exc
+            print(f"warning: local ASR failed; trying native Whisper: {exc}")
+            if not _have("whisper") and not _whisper_available() and not _have_faster_whisper():
+                note = f"(none — local ASR failed and native Whisper is unavailable: {exc})"
+            else:
+                transcript = transcribe(video, out_dir, lang, model=whisper_model)
+                note = (f"{transcript} (local ASR failed; transcribed by whisper)" if transcript
+                        else "(none — local ASR and native transcription failed)")
     elif not _have("whisper") and not _whisper_available() and not _have_faster_whisper():
         note = "(none — no existing subtitles; install a transcriber: pip install 'claude-real-video[fast]' or pip install openai-whisper)"
     else:
-        transcript = transcribe(video, out_dir, lang, model=whisper_model)
-        note = (f"{transcript} (transcribed by whisper)" if transcript else
-                ("(none — the voice-activity gate heard no speech; music/ambient-only audio)"
-                 if _last_run_no_speech else "(none — transcription failed)"))
+        if not transcript:
+            transcript = transcribe(video, out_dir, lang, model=whisper_model)
+            note = (f"{transcript} (transcribed by whisper)" if transcript else
+                    ("(none — the voice-activity gate heard no speech; music/ambient-only audio)"
+                     if _last_run_no_speech else "(none — transcription failed)"))
 
     # Optional speaker diarization (who spoke when): label each transcript
     # segment with SPEAKER_XX so multi-person conversations stay readable.

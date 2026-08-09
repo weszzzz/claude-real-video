@@ -90,6 +90,9 @@ def watch_video(
     max_frames: int = DEFAULT_FRAME_BATCH,
     language: str = "auto",
     transcribe: bool = True,
+    local_model: bool = False,
+    local_model_strict: bool = False,
+    why: str = "",
 ) -> list:
     """Actually watch a video: download (URL) or read (local path), extract
     scene-aware deduplicated keyframes and a timestamped transcript, all
@@ -101,12 +104,20 @@ def watch_video(
         max_frames: How many keyframes to return inline (1-24, default 12).
         language: Transcript language hint, e.g. "auto", "en", "zh".
         transcribe: Set false to skip audio transcription (frames only).
+        local_model: Use the configured local OpenAI-compatible ASR and vision models.
+        local_model_strict: Fail instead of degrading when a local model is unavailable.
+        why: Optional focus for the local visual analysis.
     """
     max_frames = max(1, min(24, max_frames))
     out_dir = _out_dir_for(source)
     manifest = out_dir / "MANIFEST.txt"
 
-    if manifest.exists():
+    local_analysis_path = out_dir / "local-analysis.txt"
+    manifest_text = manifest.read_text(encoding="utf-8", errors="replace") if manifest.exists() else ""
+    has_local_transcript = "(transcribed by local model " in manifest_text
+    needs_processing = not manifest.exists() or (local_model and transcribe and not has_local_transcript)
+
+    if not needs_processing:
         result_note = "cached analysis (already processed earlier)"
     else:
         out_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -115,9 +126,23 @@ def watch_video(
             str(out_dir),
             lang=language,
             do_transcribe=transcribe,
+            transcription_backend="local" if local_model else "whisper",
+            local_model_strict=local_model_strict,
+            why=why or None,
             overwrite=True,
         )
         result_note = f"duration {r.duration}s, {r.frame_count} keyframes kept"
+
+    if local_model:
+        from .local_models import analyze_images, load_config
+        sheets = core.make_grids(str(out_dir / "frames"), str(out_dir))
+        try:
+            analyze_images([Path(path) for path in sheets], str(out_dir), why or None, load_config())
+            result_note += "; local visual analysis refreshed for this request"
+        except Exception as exc:
+            if local_model_strict:
+                raise
+            result_note += f"; local vision unavailable: {exc}"
 
     frames = _sorted_frames(out_dir / "frames")
     transcript_path = out_dir / "transcript.txt"
@@ -136,6 +161,9 @@ def watch_video(
     else:
         header.append("(no transcript: video has no audio, transcription disabled, "
                       "or whisper is not installed)")
+    if local_model and local_analysis_path.exists():
+        header.append("--- local model visual analysis ---")
+        header.append(_read_capped(local_analysis_path, TRANSCRIPT_CHAR_CAP))
     parts.append("\n".join(header))
     parts.extend(_frame_image(p) for p in frames[:max_frames])
     return parts
