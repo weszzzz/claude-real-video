@@ -1,3 +1,106 @@
+## 0.10.2 — 2026-08-28
+
+- **URL downloads now use the platform's own captions** (#25, by @Daily-AC).
+  The "existing subtitles" fast path only ever held for local files — a URL
+  run never asked yt-dlp for captions and always fell through to Whisper,
+  even when the platform had a transcript sitting right there. crv now reads
+  the video's metadata once and asks for a **single exact language code**
+  (preferring `--lang`, then the video's own language, then English; manual
+  tracks before auto-generated) — not `--sub-langs all`, which on YouTube
+  means 157 auto-translated tracks, and not a regex, which still matches
+  them. Fail-open: any metadata failure just means Whisper runs as before.
+- **A partial download no longer hands ffmpeg a subtitle file** (#25). The
+  `source.*` fallback glob now screens out `.vtt`/`.srt`-style sidecars, which
+  could previously be picked up as "the video" and die with no video stream.
+
+## 0.10.1 — 2026-08-27
+
+- **`--to` keeps the frame timestamps again** (#19, #21). The window's `-t` was
+  an output-side option, so ffmpeg decoded past the window end and the
+  showinfo log covered more frames than were written — the count mismatch
+  silently threw away every timestamp (no `frames.json`, no
+  `frame timestamps:` line). `-t` now sits on the input side with `-ss`.
+- **A window now reaches shipped captions too** (#20, #23). Sidecar `.srt`/`.vtt`
+  files and embedded subtitle streams are clipped to `--from`/`--to`, so a
+  windowed run gets a windowed transcript whichever path produced it.
+- **`--text-anchors` lands on the right frames under `--from`** (#20, #24).
+  Anchor frame indices are rebased onto the window start — an input-side seek
+  restarts ffmpeg's frame counter at zero, so source-clock cue times pointed
+  `start x fps` frames too late.
+- **A broken Pillow install fails loudly instead of silently skipping dedup**
+  (#22). Pillow is a declared dependency; when it cannot import, the run now
+  raises with a reinstall hint instead of producing `#19`'s exact signature
+  (no `frames.json`, no timestamps, exit 0) from a different cause.
+
+All four were reported — and three arrived as ready pull requests with
+regression tests — by @Jassu225. Thank you.
+
+## 0.10.0 — 2026-08-22
+
+- **`--from` / `--to` analysis window** (#16): analyse a slice of a long video
+  without re-encoding it first. The frame budget and the transcript follow the
+  window; reported timestamps stay on the source clock.
+- **`--frame-width`** (#17): control the extracted frame width (default 640).
+
+## 0.9.3 — 2026-08-18
+
+- **A failed ffmpeg no longer reads as an empty video** (#15). `extract_frames()`
+  and `extract_frames_adaptive()` never checked ffmpeg's exit code, so a run
+  whose ffmpeg invocation failed outright looked identical to a video with
+  nothing to extract — `0 frames`, exit 0 on older versions, and a generic
+  "no frames" error on newer ones. Frame extraction now raises with ffmpeg's
+  actual stderr (`ffmpeg frame extraction failed (exit 8). ffmpeg said: …`)
+  whenever ffmpeg exits non-zero and produced nothing, the same policy the
+  whisper branch has always had. Thanks @HPoyisis for the precise report,
+  the shim reproduction, and the fix suggestion.
+
+## 0.9.2 — 2026-08-18
+
+- **YouTube downloads work again out of the box.** YouTube now requires solving a
+  JavaScript "n challenge" before serving video data; yt-dlp older than 2026.07 can't
+  solve it, so URL inputs failed with `HTTP Error 403: Forbidden` or "n challenge
+  solving failed". The dependency is now `yt-dlp[default,deno]>=2026.7.4`, which pulls
+  in yt-dlp's official EJS challenge solver *and* a bundled Deno runtime — no system
+  Node/Deno setup needed. Existing installs: `pip install -U claude-real-video` fixes it.
+
+## 0.9.1 — 2026-08-17
+
+- **ffmpeg 9.0 compatibility** (#14). ffmpeg 9.0 removed the long-deprecated `-vsync`
+  option, so every extraction failed with "No frames could be extracted". crv now
+  probes the installed ffmpeg once and uses `-fps_mode vfr` when available (ffmpeg
+  5.1+), falling back to `-vsync vfr` on older builds. Thanks @volpatocode for the
+  precise report.
+
+## 0.9.0 — 2026-08-11
+
+- **Memory across videos.** crv now keeps a local index of everything it has watched
+  (transcript lines + on-screen text, timestamps included), so you can ask across your
+  whole library instead of re-processing:
+
+  ```bash
+  crv-ask "pricing strategy"     # → which video, which second, the exact line
+  crv-ask 定價                    # CJK works: trigram FTS + substring fallback
+  crv-ask --list                 # everything you've watched, newest first
+  crv-ask --prune 200            # keep the newest 200, reclaim the space
+  ```
+
+  Re-running the same source with the same options now says "already watched" and points
+  at the existing analysis in 0.04s instead of re-processing (measured against 5.5s);
+  different options or `--overwrite` re-analyse as before. Everything is local — one
+  SQLite file at `~/.crv/memory.db`, user-only permissions, no embeddings, no network.
+  First indexing prints a one-line notice; opt out entirely with `CRV_NO_MEMORY=1`.
+
+- **MCP server: 2 tools → 5.** New: `search_memory` (ask across every watched video),
+  `list_watched` (check before re-watching), `get_transcript` (words only, no frames —
+  saves context when you don't need images). `watch_video` now indexes automatically.
+
+- Hardened against review findings before release: FTS5 queries are injection-safe and
+  verified literally after tokenizer fallback, empty queries and unbounded limits are
+  rejected, the schema refuses to downgrade an index written by a newer build, migrations
+  are atomic (no `executescript` inside the write lock), foreign keys are on, the DB file
+  is chmod 600, and concurrent writers take `BEGIN IMMEDIATE` (6 simultaneous writers
+  tested clean).
+
 ## 0.8.2 — 2026-08-08
 
 - Pro pointer at the end of a run now shows current pricing ($29 one-time, launch code
